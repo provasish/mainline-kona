@@ -8,10 +8,9 @@
  * come from the downstream vendor/oplus/spartan DTS.
  *
  * Not yet supported (left disabled): AMS662ZS01 DSC cmd panel (no driver,
- * so MDSS is off and the bootloader splash stays up), FocalTech FT3658U
- * touch (no driver), speaker amps / sound card, haptics, NFC (SN100T),
- * PM8008 + cameras. The Goodix G3S optical fingerprint is described below,
- * but needs touch and panel HBM before it can enroll.
+ * so MDSS is off and the bootloader splash stays up), speaker amps / sound
+ * card, haptics, NFC (SN100T), PM8008 + cameras. The Goodix G3S optical
+ * fingerprint is described below, but needs panel HBM before it can enroll.
  */
 
 /dts-v1/;
@@ -276,20 +275,18 @@
 
 	status = "okay";
 
-	/* FocalTech FT3658U: no mainline driver yet */
+	/* Positions are reported at 8x the panel resolution */
 	touchscreen@38 {
 		compatible = "focaltech,ft3658u";
 		reg = <0x38>;
-		interrupts-extended = <&tlmm 39 IRQ_TYPE_LEVEL_LOW>;
+		interrupts-extended = <&tlmm 39 IRQ_TYPE_EDGE_FALLING>;
 		reset-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
 		vdd-supply = <&vreg_l11c_3p0>;
 		vcc-supply = <&vreg_l1c_1p8>;
-		touchscreen-size-x = <1080>;
-		touchscreen-size-y = <2400>;
+		touchscreen-size-x = <8640>;
+		touchscreen-size-y = <19200>;
 		pinctrl-0 = <&ts_int_default>;
 		pinctrl-names = "default";
-
-		status = "disabled";
 	};
 };
 
@@ -561,6 +558,11 @@
 /* No PM8009 on spartan (cameras use PM8008 on i2c2) */
 &vreg_f {
 	status = "disabled";
+};
+
+/* Touch analog supply (stock pm8150a_l11): keep it out of low-power mode */
+&vreg_l11c_3p0 {
+	regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 };
 
 /* Optical fingerprint supply: stock drives pm8150_l16 at 3.3 V, 150 mA */

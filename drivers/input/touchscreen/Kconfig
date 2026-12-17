@@ -549,6 +549,18 @@ config TOUCHSCREEN_SYNAPTICS_S3908
 	  To compile this driver as module, choose M here: the
 	  module will be called synaptics_s3908.
 
+config TOUCHSCREEN_FOCALTECH_FT3658U
+	tristate "FocalTech FT3658U touchscreen"
+	depends on I2C
+	help
+	  Say Y here if you have the FocalTech FT3658U touchscreen found
+	  on the Realme GT Neo 3T (spartan).
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called focaltech_ft3658u.
+
 config TOUCHSCREEN_GUNZE
 	tristate "Gunze AHL-51S touchscreen"
 	select SERIO
