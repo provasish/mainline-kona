@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Realme GT Neo 3T (RMX3371 / Q5 Pro), OPLUS project "spartan" (21733 / 21623).
+ *
+ * Phase 1 bring-up: shares the OPLUS SM8250 base with the OnePlus 8T
+ * (sm8250-oneplus-common.dtsi: same reserved-memory map, PMICs, SDX55,
+ * QCA6390, bq28z610 gauge, MP2650 2S charger). Spartan-specific values below
+ * come from the downstream vendor/oplus/spartan DTS.
+ *
+ * Not yet supported (left disabled): AMS662ZS01 DSC cmd panel (no driver,
+ * so MDSS is off and the bootloader splash stays up), FocalTech FT3658U
+ * touch (no driver), speaker amps / sound card, haptics, NFC (SN100T),
+ * fingerprint, PM8008 + cameras.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include "sm8250-oneplus-common.dtsi"
+
+/ {
+	model = "Realme GT Neo 3T";
+	compatible = "realme,spartan", "qcom,sm8250", "qcom,kona";
+
+	/* Stock spartan overlays use board-id <0x10008 0>; keep MTP/0 fallbacks */
+	qcom,board-id = <0x10008 0x0>,
+			<QCOM_BOARD_ID_MTP 0x0>,
+			<0x0 0x0>;
+
+	reserved-memory {
+		/* Same QTEE CMA area as kebab (32-bit TAs need it below 4 GiB) */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x80000000 0x0 0x80000000>;
+			size = <0x0 0x10000000>;
+			reusable;
+			linux,cma-default;
+		};
+	};
+
+	conn_therm_sensor: thermal-sensor-conn {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8150b_adc ADC5_AMUX_THM4_30K_PU>;
+		io-channel-names = "sensor-channel";
+	};
+
+	thermal-zones {
+		conn-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&conn_therm_sensor>;
+
+			trips {
+				active-config0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		skin-msm-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <0>;
+			thermal-sensors = <&pm8150l_adc_tm 1>;
+
+			trips {
+				skin_msm_trip0: trip-point0 {
+					temperature = <63000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				skin_msm_trip1: trip-point1 {
+					temperature = <65000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&skin_msm_trip0>;
+					cooling-device = <&gpu 2 2>,
+							 <&cpu0 2 2>,
+							 <&cpu4 7 7>,
+							 <&cpu7 8 8>;
+				};
+
+				map1 {
+					trip = <&skin_msm_trip1>;
+					cooling-device = <&gpu 3 3>,
+							 <&cpu0 3 3>,
+							 <&cpu4 9 9>,
+							 <&cpu7 12 12>;
+				};
+			};
+		};
+
+		skin-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <0>;
+			thermal-sensors = <&pm8150b_adc_tm 0>;
+
+			trips {
+				skin_trip0: trip-point0 {
+					temperature = <48000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				skin_trip1: trip-point1 {
+					temperature = <49000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+
+				skin_trip2: trip-point2 {
+					temperature = <50000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+
+				skin_trip3: trip-point3 {
+					temperature = <52000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&skin_trip0>;
+					cooling-device = <&gpu 2 2>,
+							 <&cpu4 7 7>,
+							 <&cpu7 8 8>,
+							 <&mp2650_charger 1 1>;
+				};
+
+				map1 {
+					trip = <&skin_trip1>;
+					cooling-device = <&cpu4 9 9>,
+							 <&cpu7 11 11>,
+							 <&mp2650_charger 2 2>;
+				};
+
+				map2 {
+					trip = <&skin_trip2>;
+					cooling-device = <&gpu 4 4>,
+							 <&cpu0 3 3>,
+							 <&cpu4 14 14>,
+							 <&cpu7 15 15>,
+							 <&mp2650_charger 3 3>;
+				};
+
+				map3 {
+					trip = <&skin_trip3>;
+					cooling-device = <&gpu 5 5>,
+							 <&cpu0 10 10>,
+							 <&cpu4 16 16>,
+							 <&cpu7 18 18>,
+							 <&mp2650_charger 5 5>;
+				};
+			};
+		};
+	};
+};
+
+&adsp {
+	firmware-name = "adsp.mdt";
+
+	status = "okay";
+};
+
+&battery {
+	/*
+	 * 2S pack (downstream qcom,vbatt_num = <2>, BLP887, 5000 mAh typical
+	 * = 2 x 2500 mAh in series). Stock float is 4438 mV/cell; the charger
+	 * below is capped at the stock 4385 mV/cell software limit for now.
+	 */
+	charge-full-design-microamp-hours = <2500000>;
+	voltage-max-design-microvolt = <8876000>;
+};
+
+&cdsp {
+	firmware-name = "cdsp.mdt";
+
+	status = "okay";
+};
+
+/*
+ * AMS662ZS01 (DSC, cmd mode) has no mainline driver yet. Keep MDSS off so
+ * nothing reprograms the DSI PLL under the bootloader splash; the panel node
+ * below documents the spartan wiring for the Phase 2 driver.
+ */
+&mdss {
+	status = "disabled";
+};
+
+&display_panel {
+	compatible = "samsung,ams662zs01";
+
+	/* Spartan: VCI = L13A 3.008 V, VOUT = L2C (no GPIO-switched VOUT) */
+	/delete-property/ vdd-supply;
+	vci-supply = <&vreg_l13a_ts_3p0>;
+	vout-supply = <&vreg_l2c_1p2>;
+	pinctrl-0 = <&panel_reset_default &panel_vsync>;
+	pinctrl-1 = <&panel_reset_suspend &panel_vsync>;
+
+	width-mm = <70>;
+	height-mm = <155>;
+};
+
+&framebuffer {
+	width = <1080>;
+	height = <2400>;
+	stride = <(1080 * 4)>;
+
+	/* Keep the panel rails up past regulator late cleanup (no panel driver) */
+	vddio-supply = <&vreg_l14a_1p8>;
+	vci-supply = <&vreg_l13a_ts_3p0>;
+	vout-supply = <&vreg_l2c_1p2>;
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8250/realme/spartan/a650_zap.mbn";
+};
+
+/* NFC is NXP SN100T on spartan; nxp-nci (PN5xx) does not drive it */
+&i2c1 {
+	status = "disabled";
+};
+
+&i2c11 {
+	/* AW8697 IRQ is TLMM 47 on spartan; f0/drive tuning is still the 8T's */
+	haptics@5a {
+		interrupts-extended = <&tlmm 47 IRQ_TYPE_EDGE_FALLING>;
+		status = "disabled";
+	};
+};
+
+&aw_irq_gpio_default {
+	pins = "gpio47";
+};
+
+&i2c5 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	mp2650_charger: charger@5c {
+		compatible = "mps,mp2650";
+		reg = <0x5c>;
+		monitored-battery = <&battery>;
+		/* Conservative until spartan curves are ported: 4385 mV/cell, 2 A */
+		constant-charge-voltage-max-microvolt = <8770000>;
+		constant-charge-current-max-microamp = <2000000>;
+		input-current-limit-microamp = <2000000>;
+		otg-enable-gpios = <&pm8150_gpios 3 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&mps_otg_en_default>;
+		pinctrl-names = "default";
+		#cooling-cells = <2>;
+
+		mp2650_otg_vbus: usb-otg-vbus {
+			regulator-name = "mp2650-otg-vbus";
+			regulator-min-microvolt = <5000000>;
+			regulator-max-microvolt = <5000000>;
+		};
+	};
+};
+
+&i2c13 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* FocalTech FT3658U: no mainline driver yet */
+	touchscreen@38 {
+		compatible = "focaltech,ft3658u";
+		reg = <0x38>;
+		interrupts-extended = <&tlmm 39 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&vreg_l11c_3p0>;
+		vcc-supply = <&vreg_l1c_1p8>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+		pinctrl-0 = <&ts_int_default>;
+		pinctrl-names = "default";
+
+		status = "disabled";
+	};
+};
+
+/*
+ * TFA9874 amps sit at the same addresses as on the 8T, but spartan has no
+ * reset GPIOs (TLMM 91 is the USB ID line here) and different speakers.
+ * Keep audio off until spartan tuning is in.
+ */
+&top_spkr {
+	/delete-property/ reset-gpios;
+	status = "disabled";
+};
+
+&bottom_spkr {
+	/delete-property/ reset-gpios;
+	status = "disabled";
+};
+
+&sound {
+	model = "Realme-GT-Neo-3T";
+
+	status = "disabled";
+};
+
+&i2c16 {
+	/* bq28z610 at 0x55, 100 kHz as on stock */
+	clock-frequency = <100000>;
+
+	status = "okay";
+
+	fuel-gauge@55 {
+		compatible = "ti,bq28z610";
+		reg = <0x55>;
+		monitored-battery = <&battery>;
+	};
+};
+
+/* Volume down is PM8150 GPIO1 on spartan (8T: GPIO7) */
+&gpio_keys {
+	vol-down {
+		gpios = <&pm8150_gpios 1 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&volume_down_gpio {
+	pins = "gpio1";
+};
+
+/* RESIN is not wired to a key on spartan */
+&pon_resin {
+	status = "disabled";
+};
+
+&pm8150_gpios {
+	mps_otg_en_default: mps-otg-en-default-state {
+		pins = "gpio3";
+		function = "normal";
+		bias-disable;
+		power-source = <0>;
+		output-low;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+	};
+};
+
+&pm8150b_typec {
+	/* 2S: 5 V OTG VBUS comes from the MP2650, not PM8150B */
+	vdd-vbus-supply = <&mp2650_otg_vbus>;
+
+	connector {
+		op-sink-microwatt = <10000000>;
+		source-pdos = <PDO_FIXED(5000, 1000,
+			       PDO_FIXED_DUAL_ROLE |
+			       PDO_FIXED_USB_COMM |
+			       PDO_FIXED_DATA_SWAP)>;
+		sink-pdos = <PDO_FIXED(5000, 2000,
+			     PDO_FIXED_DUAL_ROLE |
+			     PDO_FIXED_USB_COMM |
+			     PDO_FIXED_DATA_SWAP)>;
+	};
+};
+
+&pm8150b_vbus {
+	status = "disabled";
+};
+
+&pm8150_adc {
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "skin_pm8150_therm";
+	};
+};
+
+&pm8150_adc_tm {
+	status = "okay";
+
+	skin-pm8150-therm@0 {
+		reg = <0>;
+		io-channels = <&pm8150_adc ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+&pm8150b_adc {
+	pinctrl-0 = <&pm8150b_gpio8_adc>;
+	pinctrl-names = "default";
+
+	channel@30 {
+		reg = <ADC5_AMUX_THM4_30K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <700>;
+		label = "usb_temp_adc";
+	};
+
+	channel@35 {
+		reg = <ADC5_GPIO4_30K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <700>;
+		label = "usb_supp_temp_adc";
+	};
+
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "skin_therm";
+	};
+};
+
+&pm8150b_adc_tm {
+	status = "okay";
+
+	skin-therm@0 {
+		reg = <0>;
+		io-channels = <&pm8150b_adc ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+&pm8150b_gpios {
+	pm8150b_gpio8_adc: gpio8-adc-state {
+		pins = "gpio8";
+		function = "normal";
+		bias-high-impedance;
+	};
+};
+
+&pm8150l_adc {
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "camera_flash_therm";
+	};
+
+	channel@4e {
+		reg = <ADC5_AMUX_THM2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "skin_msm_therm";
+	};
+
+	channel@4f {
+		reg = <ADC5_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "pa_therm2";
+	};
+};
+
+&pm8150l_adc_tm {
+	status = "okay";
+
+	camera-flash-therm@0 {
+		reg = <0>;
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	skin-msm-therm@1 {
+		reg = <1>;
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	pa-therm2@2 {
+		reg = <2>;
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+&slpi {
+	firmware-name = "slpi.mdt";
+
+	status = "okay";
+};
+
+&tlmm {
+	/* External SDX55 handshake (same esoc wiring as stock kona: 56/57) */
+	ap2mdm-status-hog {
+		gpio-hog;
+		gpios = <56 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "ap2mdm-status";
+	};
+
+	ap2mdm-errfatal-hog {
+		gpio-hog;
+		gpios = <57 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "ap2mdm-errfatal";
+	};
+};
+
+&venus {
+	firmware-name = "venus.mdt";
+
+	status = "okay";
+};
+
+/* No PM8009 on spartan (cameras use PM8008 on i2c2) */
+&vreg_f {
+	status = "disabled";
+};
+
+&qca6390_pmu {
+	vddpmu-supply = <&vreg_s6a_0p95>;
+	vddrfa0p95-supply = <&vreg_s6a_0p95>;
+};
+
+/* GICv3 MBI on SM8250's PCIe2 MSI SPIs, as on kebab / stock kona-pcie */
+&intc {
+	msi-controller;
+	mbi-alias = <0x0 0x17a10000>;
+	mbi-ranges = <864 32>;
+};
+
+&pcie2 {
+	pinctrl-0 = <&pcie2_default_state &ap2mdm_active>;
+	wake-gpios = <&tlmm 87 GPIO_ACTIVE_LOW>;
+	msi-parent = <&intc>;
+};
+
+&crypto {
+	status = "disabled";
+};
