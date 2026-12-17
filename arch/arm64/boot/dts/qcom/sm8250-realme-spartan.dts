@@ -289,22 +289,26 @@
 
 /*
  * TFA9874 amps sit at the same addresses as on the 8T, but spartan has no
- * reset GPIOs (TLMM 91 is the USB ID line here). Stock puts 0x34 (top,
- * also the earpiece) on the right TDM slot and 0x35 (bottom) on the left.
- * There is no TFA DSP speaker protection on mainline, as on the 8T.
+ * reset GPIOs (TLMM 91 is the USB ID line here). 0x34 (top) also serves as
+ * the earpiece.
  *
- * The coil-current and boost limits are still the 8T's: spartan's own TFA
- * container has not been found yet. Keep the volume low until they are
- * checked against the stock spartan tuning.
+ * Values below come from the stock spartan TFA container (odm/firmware/
+ * tfa98xx.cnt): it puts 0x34 on TDM slot 0 and 0x35 on slot 1 (as on the
+ * 8T), with max coil current (DCMCC) 12, first boost (DCVOF) 30, trip levels
+ * 10/5, and a second boost (DCVOS) of 51 on the top amp and 55 on the
+ * bottom one, lower than the 8T's 63.
+ * There is no TFA DSP speaker protection on mainline, as on the 8T.
  */
 &top_spkr {
 	/delete-property/ reset-gpios;
-	sound-channel = <1>;
+	max-coil-current = <12>;
+	second-boost-voltage = <51>;
 };
 
 &bottom_spkr {
 	/delete-property/ reset-gpios;
-	sound-channel = <0>;
+	max-coil-current = <12>;
+	second-boost-voltage = <55>;
 };
 
 /*
