@@ -109,6 +109,31 @@ static const struct proc_ops tp_fp_enable_proc_ops = {
 	.proc_lseek = default_llseek,
 };
 
+/*
+ * The OPlus Goodix HALs read an int from /proc/fp_kernel_event to pick how
+ * driver events reach them: 1 = netlink, 2 = blocking read() on the device.
+ * This driver only does netlink.
+ */
+#define FP_DRIVER_EVENT_NETLINK 1
+static struct proc_dir_entry *fp_kernel_event_entry;
+
+static ssize_t fp_kernel_event_read(struct file *file, char __user *buf,
+				    size_t count, loff_t *ppos)
+{
+	int type = FP_DRIVER_EVENT_NETLINK;
+
+	if (count != sizeof(type))
+		return -EINVAL;
+	if (copy_to_user(buf, &type, sizeof(type)))
+		return -EFAULT;
+	return sizeof(type);
+}
+
+static const struct proc_ops fp_kernel_event_proc_ops = {
+	.proc_read = fp_kernel_event_read,
+	.proc_lseek = noop_llseek,
+};
+
 static struct gf_key_map maps[] = {
 	{ EV_KEY, GF_KEY_INPUT_HOME },
 	{ EV_KEY, GF_KEY_INPUT_MENU },
@@ -572,8 +597,8 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		struct fp_underscreen_info tp_info = {
 			.touch_state = 1,
 			.area_rate = 100,
-			.x = 540,
-			.y = 1897,
+			.x = gf_dev->udfps_x,
+			.y = gf_dev->udfps_y,
 		};
 		gf_set_vdd_lpm(gf_dev, false);
 		sendnlmsg_tp(GF_NET_EVENT_TP_TOUCHDOWN, &tp_info);
@@ -584,14 +609,22 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		struct fp_underscreen_info tp_info = {
 			.touch_state = 0,
 			.area_rate = 0,
-			.x = 540,
-			.y = 1897,
+			.x = gf_dev->udfps_x,
+			.y = gf_dev->udfps_y,
 		};
 		sendnlmsg_tp(GF_NET_EVENT_TP_TOUCHUP, &tp_info);
 		if (gf_dev->fb_black)
 			gf_set_vdd_lpm(gf_dev, true);
 		break;
 	}
+
+	case GF_IOC_NOTIFY_UI_READY:
+		gf_notify_ui_ready(true);
+		break;
+
+	case GF_IOC_NOTIFY_UI_DISAPPEAR:
+		gf_notify_ui_ready(false);
+		break;
 
 	default:
 		pr_warn("unsupport cmd:0x%x\n", cmd);
@@ -959,6 +992,8 @@ static int __init gf_init(void)
 	if (tp_proc_dir)
 		tp_fp_enable_entry = proc_create("fp_enable", 0666, tp_proc_dir,
 						 &tp_fp_enable_proc_ops);
+	fp_kernel_event_entry = proc_create("fp_kernel_event", 0444, NULL,
+					    &fp_kernel_event_proc_ops);
 	pr_info("status = 0x%x\n", status);
 	return 0;
 }
@@ -966,6 +1001,10 @@ module_init(gf_init);
 
 static void __exit gf_exit(void)
 {
+	if (fp_kernel_event_entry) {
+		proc_remove(fp_kernel_event_entry);
+		fp_kernel_event_entry = NULL;
+	}
 	if (tp_fp_enable_entry) {
 		proc_remove(tp_fp_enable_entry);
 		tp_fp_enable_entry = NULL;

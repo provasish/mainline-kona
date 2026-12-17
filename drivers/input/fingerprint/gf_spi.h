@@ -100,6 +100,12 @@ struct gf_ioc_chip_info {
 #define GF_IOC_AUTO_SEND_TOUCHDOWN      _IO(GF_IOC_MAGIC, 21)
 #define GF_IOC_AUTO_SEND_TOUCHUP        _IO(GF_IOC_MAGIC, 22)
 #define GF_IOC_STOP_WAIT_INTERRUPT_EVENT _IO(GF_IOC_MAGIC, 23)
+/*
+ * UDFPS illumination state from userspace, for boards whose panel driver
+ * does not call gf_notify_ui_ready() itself (no oplus_display notify_fppress).
+ */
+#define GF_IOC_NOTIFY_UI_READY          _IO(GF_IOC_MAGIC, 24)
+#define GF_IOC_NOTIFY_UI_DISAPPEAR      _IO(GF_IOC_MAGIC, 25)
 
 #if defined(SUPPORT_NAV_EVENT)
 #define GF_IOC_NAV_EVENT	_IOW(GF_IOC_MAGIC, 14, gf_nav_event_t)
@@ -152,6 +158,8 @@ struct gf_dev {
 	unsigned int reset_gpio;
 	int id_gpio;
 	int fp_id;
+	u32 udfps_x;
+	u32 udfps_y;
 	unsigned int vdd_max_uv;
 	unsigned int vdd_min_uv;
 	struct regulator *vdd;

@@ -10,7 +10,8 @@
  * Not yet supported (left disabled): AMS662ZS01 DSC cmd panel (no driver,
  * so MDSS is off and the bootloader splash stays up), FocalTech FT3658U
  * touch (no driver), speaker amps / sound card, haptics, NFC (SN100T),
- * fingerprint, PM8008 + cameras.
+ * PM8008 + cameras. The Goodix G3S optical fingerprint is described below,
+ * but needs touch and panel HBM before it can enroll.
  */
 
 /dts-v1/;
@@ -492,6 +493,27 @@
 	status = "okay";
 };
 
+&soc {
+	/*
+	 * Goodix G3S optical UDFPS (stock fp-id 1). Units with the JIIOV
+	 * sensor read fp-id 0 here; there is no driver or HAL for those.
+	 */
+	fingerprint {
+		compatible = "goodix,fingerprint";
+		fp-gpio-irq = <&tlmm 23 GPIO_ACTIVE_HIGH>;
+		fp-gpio-reset = <&tlmm 68 GPIO_ACTIVE_HIGH>;
+		fp-gpio-id = <&tlmm 9 GPIO_ACTIVE_HIGH>;
+		vdd-supply = <&vreg_l16a_2p7>;
+		vdd-min-uv = <3304000>;
+		vdd-max-uv = <3304000>;
+		/* Sensor centre, matching config_udfps_sensor_props */
+		fp-udfps-x = <540>;
+		fp-udfps-y = <2192>;
+		pinctrl-0 = <&fp_irq_default>, <&fp_reset_default>, <&fp_id_default>;
+		pinctrl-names = "default";
+	};
+};
+
 &tlmm {
 	/* External SDX55 handshake (same esoc wiring as stock kona: 56/57) */
 	ap2mdm-status-hog {
@@ -507,6 +529,27 @@
 		output-low;
 		line-name = "ap2mdm-errfatal";
 	};
+
+	fp_id_default: fp-id-default-state {
+		pins = "gpio9";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	fp_irq_default: fp-irq-default-state {
+		pins = "gpio23";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	fp_reset_default: fp-reset-default-state {
+		pins = "gpio68";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 };
 
 &venus {
@@ -518,6 +561,14 @@
 /* No PM8009 on spartan (cameras use PM8008 on i2c2) */
 &vreg_f {
 	status = "disabled";
+};
+
+/* Optical fingerprint supply: stock drives pm8150_l16 at 3.3 V, 150 mA */
+&vreg_l16a_2p7 {
+	regulator-max-microvolt = <3304000>;
+	regulator-allow-set-load;
+	regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+				   RPMH_REGULATOR_MODE_HPM>;
 };
 
 &qca6390_pmu {

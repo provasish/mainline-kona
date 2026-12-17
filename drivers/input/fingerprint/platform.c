@@ -99,6 +99,12 @@ int gf_parse_dts(struct gf_dev *gf_dev)
 		goto err_reg;
 	}
 
+	/* Sensor centre reported with TP_TOUCHDOWN/UP; defaults are the 8T's */
+	if (of_property_read_u32(np, "fp-udfps-x", &gf_dev->udfps_x))
+		gf_dev->udfps_x = 540;
+	if (of_property_read_u32(np, "fp-udfps-y", &gf_dev->udfps_y))
+		gf_dev->udfps_y = 1897;
+
 	gf_dev->fp_id = -1;
 	gf_dev->id_gpio = gf_of_get_gpio(np, "fp-gpio-id");
 	if (gf_dev->id_gpio >= 0) {
