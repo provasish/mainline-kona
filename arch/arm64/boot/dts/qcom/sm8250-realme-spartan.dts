@@ -356,6 +356,15 @@
 	};
 };
 
+/*
+ * The rear flash is two LEDs on PM8150L channels 1 and 2 (stock drives
+ * flash0 + flash1 together for every rear camera); the 8T uses one. Gang
+ * both, keeping the 8T's total currents so each LED runs at half of them.
+ */
+&pm8150l_flash_led0 {
+	led-sources = <1>, <2>;
+};
+
 /* Volume down is PM8150 GPIO1 on spartan (8T: GPIO7) */
 &gpio_keys {
 	vol-down {
