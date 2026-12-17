@@ -7,8 +7,7 @@
  * QCA6390, bq28z610 gauge, MP2650 2S charger). Spartan-specific values below
  * come from the downstream vendor/oplus/spartan DTS.
  *
- * Not yet supported (left disabled): speaker amps / sound card, NFC
- * (SN100T), PM8008 + cameras.
+ * Not yet supported (left disabled): NFC (SN100T), PM8008 + cameras.
  */
 
 /dts-v1/;
@@ -292,23 +291,54 @@
 
 /*
  * TFA9874 amps sit at the same addresses as on the 8T, but spartan has no
- * reset GPIOs (TLMM 91 is the USB ID line here) and different speakers.
- * Keep audio off until spartan tuning is in.
+ * reset GPIOs (TLMM 91 is the USB ID line here). Stock puts 0x34 (top,
+ * also the earpiece) on the right TDM slot and 0x35 (bottom) on the left.
+ * There is no TFA DSP speaker protection on mainline, as on the 8T.
  */
 &top_spkr {
 	/delete-property/ reset-gpios;
-	status = "disabled";
+	sound-channel = <1>;
 };
 
 &bottom_spkr {
 	/delete-property/ reset-gpios;
-	status = "disabled";
+	sound-channel = <0>;
 };
 
+/*
+ * Spartan's microphones are analog, on the WCD9385: AMIC1 (main, bias 1),
+ * AMIC2 (USB-C headset, bias 2) and AMIC5 (secondary, bias 3), all biased
+ * at 2.7 V as on stock. There are no digital mics.
+ */
 &sound {
 	model = "Realme-GT-Neo-3T";
+	audio-routing =
+		"AMIC1", "MIC BIAS1",
+		"AMIC2", "MIC BIAS2",
+		"AMIC5", "MIC BIAS3",
+		"IN1_HPHL", "HPHL_OUT",
+		"IN2_HPHR", "HPHR_OUT",
+		"IN3_AUX", "AUX_OUT",
+		"TX SWR_ADC0", "ADC1_OUTPUT",
+		"TX SWR_ADC1", "ADC2_OUTPUT",
+		"TX SWR_ADC2", "ADC3_OUTPUT",
+		"TX SWR_ADC3", "ADC4_OUTPUT",
+		"RX_TX DEC0_INP", "TX DEC0 MUX",
+		"RX_TX DEC1_INP", "TX DEC1 MUX",
+		"RX_TX DEC2_INP", "TX DEC2 MUX",
+		"RX_TX DEC3_INP", "TX DEC3 MUX",
+		"VA SWR_ADC0", "ADC1_OUTPUT",
+		"VA SWR_ADC1", "ADC2_OUTPUT",
+		"VA SWR_ADC2", "ADC3_OUTPUT",
+		"VA SWR_ADC3", "ADC4_OUTPUT";
+	/delete-node/ usb-dai-link;
+};
 
-	status = "disabled";
+&wcd938x {
+	qcom,hphl-jack-type-normally-closed;
+	qcom,micbias1-microvolt = <2700000>;
+	qcom,micbias2-microvolt = <2700000>;
+	qcom,micbias3-microvolt = <2700000>;
 };
 
 &i2c16 {
