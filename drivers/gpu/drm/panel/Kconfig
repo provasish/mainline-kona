@@ -720,6 +720,18 @@ config DRM_PANEL_SAMSUNG_AMB655X
 	  Say Y or M here if you want to enable support for the
 	  Samsung AMB655X FHD Plus (2400x1080@120Hz) CMD mode panel.
 
+config DRM_PANEL_SAMSUNG_AMS662ZS01
+	tristate "Samsung AMS662ZS01 panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y or M here if you want to enable support for the
+	  Samsung AMS662ZS01 FHD+ (2400x1080@120Hz) DSC command mode panel
+	  used in the realme GT Neo 3T.
+
 config DRM_PANEL_SAMSUNG_AMS581VF01
 	tristate "Samsung AMS581VF01 panel"
 	depends on OF

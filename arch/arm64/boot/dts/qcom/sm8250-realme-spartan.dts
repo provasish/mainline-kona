@@ -7,10 +7,8 @@
  * QCA6390, bq28z610 gauge, MP2650 2S charger). Spartan-specific values below
  * come from the downstream vendor/oplus/spartan DTS.
  *
- * Not yet supported (left disabled): AMS662ZS01 DSC cmd panel (no driver,
- * so MDSS is off and the bootloader splash stays up), speaker amps / sound
- * card, NFC (SN100T), PM8008 + cameras. The Goodix G3S optical
- * fingerprint is described below, but needs panel HBM before it can enroll.
+ * Not yet supported (left disabled): speaker amps / sound card, NFC
+ * (SN100T), PM8008 + cameras.
  */
 
 /dts-v1/;
@@ -189,27 +187,23 @@
 	status = "okay";
 };
 
-/*
- * AMS662ZS01 (DSC, cmd mode) has no mainline driver yet. Keep MDSS off so
- * nothing reprograms the DSI PLL under the bootloader splash; the panel node
- * below documents the spartan wiring for the Phase 2 driver.
- */
-&mdss {
-	status = "disabled";
-};
-
+/* AMS662ZS01 DSC command mode panel, TE on TLMM 66 (mdp_vsync) */
 &display_panel {
 	compatible = "samsung,ams662zs01";
 
-	/* Spartan: VCI = L13A 3.008 V, VOUT = L2C (no GPIO-switched VOUT) */
+	/*
+	 * Spartan: VCI = L13A 3.008 V, VOUT = L2C 1.152 V, and stock also
+	 * drives TLMM 125 high while the panel is powered.
+	 */
 	/delete-property/ vdd-supply;
 	vci-supply = <&vreg_l13a_ts_3p0>;
 	vout-supply = <&vreg_l2c_1p2>;
-	pinctrl-0 = <&panel_reset_default &panel_vsync>;
-	pinctrl-1 = <&panel_reset_suspend &panel_vsync>;
+	vout-gpios = <&tlmm 125 GPIO_ACTIVE_HIGH>;
+	pinctrl-0 = <&panel_reset_default &panel_vout_en_default &panel_vsync>;
+	pinctrl-1 = <&panel_reset_suspend &panel_vout_en_suspend &panel_vsync>;
 
 	width-mm = <70>;
-	height-mm = <155>;
+	height-mm = <153>;
 };
 
 &framebuffer {
@@ -217,7 +211,10 @@
 	height = <2400>;
 	stride = <(1080 * 4)>;
 
-	/* Keep the panel rails up past regulator late cleanup (no panel driver) */
+	/*
+	 * Keep the panel rails up past regulator late cleanup, so the splash
+	 * survives if the panel driver does not probe.
+	 */
 	vddio-supply = <&vreg_l14a_1p8>;
 	vci-supply = <&vreg_l13a_ts_3p0>;
 	vout-supply = <&vreg_l2c_1p2>;
@@ -550,6 +547,20 @@
 		drive-strength = <2>;
 		bias-disable;
 	};
+
+	panel_vout_en_default: panel-vout-en-default-state {
+		pins = "gpio125";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	panel_vout_en_suspend: panel-vout-en-suspend-state {
+		pins = "gpio125";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
 };
 
 &venus {
@@ -561,6 +572,12 @@
 /* No PM8009 on spartan (cameras use PM8008 on i2c2) */
 &vreg_f {
 	status = "disabled";
+};
+
+/* Panel VOUT: stock votes 1.152 V on pm8150a_l2 */
+&vreg_l2c_1p2 {
+	regulator-min-microvolt = <1152000>;
+	regulator-max-microvolt = <1152000>;
 };
 
 /* Touch analog supply (stock pm8150a_l11): keep it out of low-power mode */
