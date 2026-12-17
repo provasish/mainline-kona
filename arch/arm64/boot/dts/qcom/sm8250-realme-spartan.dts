@@ -9,7 +9,7 @@
  *
  * Not yet supported (left disabled): AMS662ZS01 DSC cmd panel (no driver,
  * so MDSS is off and the bootloader splash stays up), speaker amps / sound
- * card, haptics, NFC (SN100T), PM8008 + cameras. The Goodix G3S optical
+ * card, NFC (SN100T), PM8008 + cameras. The Goodix G3S optical
  * fingerprint is described below, but needs panel HBM before it can enroll.
  */
 
@@ -233,10 +233,13 @@
 };
 
 &i2c11 {
-	/* AW8697 IRQ is TLMM 47 on spartan; f0/drive tuning is still the 8T's */
+	/*
+	 * AW8697 IRQ is TLMM 47 on spartan. Stock treats the LRA as
+	 * device_id 815: 170 Hz, +/-7% calibration window, drive level 60.
+	 */
 	haptics@5a {
 		interrupts-extended = <&tlmm 47 IRQ_TYPE_EDGE_FALLING>;
-		status = "disabled";
+		awinic,drive-level = <60>;
 	};
 };
 
