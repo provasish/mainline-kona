@@ -5,11 +5,13 @@
  * Userspace access to QSEE apps that QTEE does not expose as QSEECom compat
  * objects (keymaster64), through the legacy app lookup and send SCM calls, and
  * the legacy listeners (RPMB, secure storage) those apps call back into. Apps
- * that are not running yet (goodixfp) can be loaded from their split image.
+ * that are not running yet (goodixfp) can be loaded from their split image, and
+ * so can the common libraries (cmnlib, cmnlib64) apps link against.
  */
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/firmware/qcom/qcom_tzmem.h>
 #include <linux/dma-mapping.h>
+#include <linux/elf.h>
 #include <linux/kref.h>
 #include <linux/list.h>
 #include <linux/miscdevice.h>
@@ -66,9 +68,12 @@ struct qsee_bridge_load {
 	__u64 img;
 	__u32 mdt_len;
 	__u32 img_len;
-	__u32 flags;	/* reserved, zero */
+	__u32 flags;
 	__u32 app_id;
 };
+
+/* @name is a common service image (cmnlib, cmnlib64), not an app */
+#define QSEE_BRIDGE_LOAD_LIB	BIT(0)
 
 #define QSEE_BRIDGE_MAX_IMG_LEN	SZ_32M
 
@@ -86,6 +91,7 @@ struct qsee_bridge_load {
 #define QSEE_SVC_LISTENER		2
 #define QSEE_CMD_APP_START		1
 #define QSEE_CMD_APP_SHUTDOWN		2
+#define QSEE_CMD_LOAD_SERV_IMAGE	7
 #define QSEE_CMD_APP_SEND		1
 #define QSEE_CMD_LISTENER_REG		1
 #define QSEE_CMD_LISTENER_DEREG		2
@@ -137,6 +143,13 @@ struct qsee_app_ref {
 
 static LIST_HEAD(qsee_loaded_apps);
 static LIST_HEAD(qsee_app_refs);
+
+/*
+ * cmnlib and cmnlib64 loaded through this bridge, under qsee_bridge_send_lock. On
+ * SM8250 UEFI loads both (stock's qcom,commonlib64-loaded-by-uefi and
+ * qcom,appsbl-qseecom-support), so userspace only asks after TZ refused an app.
+ */
+static bool qsee_cmnlib_loaded, qsee_cmnlib64_loaded;
 static LIST_HEAD(qsee_listeners);
 static DEFINE_MUTEX(qsee_listeners_lock);
 
@@ -550,6 +563,40 @@ static int qsee_bridge_app_mgr_call(u32 cmd, u32 arginfo, const u64 *args, unsig
 	return ret;
 }
 
+/* Loads cmnlib or cmnlib64 once; called with qsee_bridge_send_lock held */
+static int qsee_bridge_load_lib(const struct qsee_bridge_load *ld, const u8 *img, dma_addr_t pa)
+{
+	u64 args[3], res[3] = {};
+	bool *loaded;
+	int ret;
+
+	if (ld->mdt_len < EI_NIDENT || memcmp(img, ELFMAG, SELFMAG))
+		return -EINVAL;
+	if (img[EI_CLASS] == ELFCLASS64 && !strcmp(ld->name, "cmnlib64"))
+		loaded = &qsee_cmnlib64_loaded;
+	else if (img[EI_CLASS] == ELFCLASS32 && !strcmp(ld->name, "cmnlib"))
+		loaded = &qsee_cmnlib_loaded;
+	else
+		return -EINVAL;
+	if (*loaded)
+		return 0;
+
+	args[0] = ld->mdt_len;
+	args[1] = ld->img_len;
+	args[2] = pa;
+	ret = qsee_bridge_app_mgr_call(QSEE_CMD_LOAD_SERV_IMAGE,
+				       QCOM_SCM_ARGS(3, QCOM_SCM_VAL, QCOM_SCM_VAL, QCOM_SCM_VAL),
+				       args, 3, res);
+	if (ret) {
+		pr_err("qseecom_bridge: loading %s failed: %d, res %#llx %#llx %#llx\n",
+		       ld->name, ret, res[0], res[1], res[2]);
+		return ret;
+	}
+	*loaded = true;
+	pr_info("qseecom_bridge: loaded %s\n", ld->name);
+	return 0;
+}
+
 static long qsee_bridge_load(struct file *file, void __user *argp)
 {
 	struct device *dev = qsee_bridge_dev.this_device;
@@ -566,7 +613,7 @@ static long qsee_bridge_load(struct file *file, void __user *argp)
 	if (copy_from_user(&ld, argp, sizeof(ld)))
 		return -EFAULT;
 	ld.name[sizeof(ld.name) - 1] = '\0';
-	if (ld.flags || !ld.name[0] || !ld.mdt_len || ld.mdt_len > ld.img_len ||
+	if ((ld.flags & ~QSEE_BRIDGE_LOAD_LIB) || !ld.name[0] || !ld.mdt_len || ld.mdt_len > ld.img_len ||
 	    ld.img_len > QSEE_BRIDGE_MAX_IMG_LEN)
 		return -EINVAL;
 
@@ -596,6 +643,11 @@ static long qsee_bridge_load(struct file *file, void __user *argp)
 		goto free_buf;
 
 	mutex_lock(&qsee_bridge_send_lock);
+	if (ld.flags & QSEE_BRIDGE_LOAD_LIB) {
+		ld.app_id = 0;
+		ret = qsee_bridge_load_lib(&ld, va, pa);
+		goto unlock;
+	}
 	list_for_each_entry(it, &qsee_loaded_apps, node) {
 		if (!strcmp(it->name, ld.name)) {
 			app = it;
