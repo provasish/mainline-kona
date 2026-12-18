@@ -4,7 +4,8 @@
  *
  * Userspace access to QSEE apps that QTEE does not expose as QSEECom compat
  * objects (keymaster64), through the legacy app lookup and send SCM calls, and
- * the legacy listeners (RPMB, secure storage) those apps call back into.
+ * the legacy listeners (RPMB, secure storage) those apps call back into. Apps
+ * that are not running yet (goodixfp) can be loaded from their split image.
  */
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/firmware/qcom/qcom_tzmem.h>
@@ -59,16 +60,32 @@ struct qsee_bridge_listener_buf {
 	__u32 pad;
 };
 
+/* An app image as stock qseecom builds it: the .mdt followed by every .bNN segment */
+struct qsee_bridge_load {
+	char name[64];
+	__u64 img;
+	__u32 mdt_len;
+	__u32 img_len;
+	__u32 flags;	/* reserved, zero */
+	__u32 app_id;
+};
+
+#define QSEE_BRIDGE_MAX_IMG_LEN	SZ_32M
+
 #define QSEE_BRIDGE_IOC_LOOKUP		_IOWR('Q', 0x40, struct qsee_bridge_lookup)
 #define QSEE_BRIDGE_IOC_SEND		_IOW('Q', 0x41, struct qsee_bridge_send)
 #define QSEE_BRIDGE_IOC_LISTENER_REG	_IOW('Q', 0x42, struct qsee_bridge_listener_reg)
 #define QSEE_BRIDGE_IOC_LISTENER_RECV	_IOW('Q', 0x43, struct qsee_bridge_listener_buf)
 #define QSEE_BRIDGE_IOC_LISTENER_RESP	_IOW('Q', 0x44, struct qsee_bridge_listener_buf)
+#define QSEE_BRIDGE_IOC_LOAD		_IOWR('Q', 0x45, struct qsee_bridge_load)
 
 #define QSEE_OWNER_TZ_APPS		48
 #define QSEE_OWNER_QSEE_OS		50
 #define QSEE_SVC_APP_ID_PLACEHOLDER	0
+#define QSEE_SVC_APP_MGR		1
 #define QSEE_SVC_LISTENER		2
+#define QSEE_CMD_APP_START		1
+#define QSEE_CMD_APP_SHUTDOWN		2
 #define QSEE_CMD_APP_SEND		1
 #define QSEE_CMD_LISTENER_REG		1
 #define QSEE_CMD_LISTENER_DEREG		2
@@ -98,6 +115,28 @@ struct qsee_listener {
 
 /* One app command, with the listener round trips it causes, at a time */
 static DEFINE_MUTEX(qsee_bridge_send_lock);
+
+/*
+ * Apps this bridge loaded into QSEE, and the files holding them. An app is shut down
+ * when the last file that loaded or attached to it closes; apps that were already
+ * running (keymaster64, loaded by the bootloader) are never tracked or shut down.
+ * Both lists are protected by qsee_bridge_send_lock.
+ */
+struct qsee_loaded_app {
+	struct list_head node;
+	char name[64];
+	u32 app_id;
+	unsigned int refs;
+};
+
+struct qsee_app_ref {
+	struct list_head node;
+	struct file *file;
+	struct qsee_loaded_app *app;
+};
+
+static LIST_HEAD(qsee_loaded_apps);
+static LIST_HEAD(qsee_app_refs);
 static LIST_HEAD(qsee_listeners);
 static DEFINE_MUTEX(qsee_listeners_lock);
 
@@ -492,6 +531,156 @@ out:
 	return ret;
 }
 
+/* Runs a QSEE OS app-manager call and serves the listener requests it raises */
+static int qsee_bridge_app_mgr_call(u32 cmd, u32 arginfo, const u64 *args, unsigned int nargs,
+				    u64 res[3])
+{
+	int ret;
+
+	qcom_scm_qtee_lock_acquire();
+	qcom_scm_qsee_block();
+	ret = qcom_scm_qseecom_call_raw(QSEE_OWNER_QSEE_OS, QSEE_SVC_APP_MGR, cmd, arginfo,
+					args, nargs, res);
+	if (!ret)
+		ret = qsee_bridge_qtee_listener(res);
+	qcom_scm_qsee_unblock();
+	qcom_scm_qtee_lock_release();
+	if (!ret && res[0] != QSEE_RESULT_SUCCESS)
+		ret = -EIO;
+	return ret;
+}
+
+static long qsee_bridge_load(struct file *file, void __user *argp)
+{
+	struct device *dev = qsee_bridge_dev.this_device;
+	struct qsee_loaded_app *app = NULL, *it;
+	struct qsee_bridge_load ld;
+	struct qsee_app_ref *ref;
+	u64 args[3], res[3] = {};
+	size_t alloc_len;
+	u64 handle = 0;
+	dma_addr_t pa;
+	void *va;
+	int ret;
+
+	if (copy_from_user(&ld, argp, sizeof(ld)))
+		return -EFAULT;
+	ld.name[sizeof(ld.name) - 1] = '\0';
+	if (ld.flags || !ld.name[0] || !ld.mdt_len || ld.mdt_len > ld.img_len ||
+	    ld.img_len > QSEE_BRIDGE_MAX_IMG_LEN)
+		return -EINVAL;
+
+	ref = kzalloc_obj(*ref);
+	if (!ref)
+		return -ENOMEM;
+
+	/* Too big for the page allocator: CMA, below 4G through the coherent mask */
+	alloc_len = PAGE_ALIGN(ld.img_len);
+	va = dma_alloc_coherent(dev, alloc_len, &pa, GFP_KERNEL);
+	if (!va) {
+		pr_err("qseecom_bridge: no %zu byte buffer for %s\n", alloc_len, ld.name);
+		ret = -ENOMEM;
+		goto free_ref;
+	}
+	if (pa + alloc_len > SZ_4G) {
+		pr_err("qseecom_bridge: %s image buffer %pad is above 4G\n", ld.name, &pa);
+		ret = -ENOMEM;
+		goto free_buf;
+	}
+	if (copy_from_user(va, u64_to_user_ptr(ld.img), ld.img_len)) {
+		ret = -EFAULT;
+		goto free_buf;
+	}
+	ret = qcom_tzmem_shm_bridge_create(pa, alloc_len, &handle);
+	if (ret)
+		goto free_buf;
+
+	mutex_lock(&qsee_bridge_send_lock);
+	list_for_each_entry(it, &qsee_loaded_apps, node) {
+		if (!strcmp(it->name, ld.name)) {
+			app = it;
+			goto attach;
+		}
+	}
+	/* Started since the caller's lookup, by someone other than this bridge */
+	if (!qcom_scm_qseecom_app_get_id(ld.name, &ld.app_id)) {
+		kfree(ref);
+		ref = NULL;
+		goto unlock;
+	}
+
+	app = kzalloc_obj(*app);
+	if (!app) {
+		ret = -ENOMEM;
+		goto unlock;
+	}
+	args[0] = ld.mdt_len;
+	args[1] = ld.img_len;
+	args[2] = pa;
+	ret = qsee_bridge_app_mgr_call(QSEE_CMD_APP_START,
+				       QCOM_SCM_ARGS(3, QCOM_SCM_VAL, QCOM_SCM_VAL, QCOM_SCM_VAL),
+				       args, 3, res);
+	if (ret) {
+		pr_err("qseecom_bridge: loading %s failed: %d, res %#llx %#llx %#llx\n",
+		       ld.name, ret, res[0], res[1], res[2]);
+		kfree(app);
+		goto unlock;
+	}
+	strscpy(app->name, ld.name);
+	app->app_id = res[2];
+	list_add(&app->node, &qsee_loaded_apps);
+	pr_info("qseecom_bridge: loaded %s as app %u\n", app->name, app->app_id);
+
+attach:
+	app->refs++;
+	ref->app = app;
+	ref->file = file;
+	list_add(&ref->node, &qsee_app_refs);
+	ref = NULL;
+	ld.app_id = app->app_id;
+unlock:
+	mutex_unlock(&qsee_bridge_send_lock);
+	if (handle)
+		qcom_tzmem_shm_bridge_delete(handle);
+free_buf:
+	dma_free_coherent(dev, alloc_len, va, pa);
+free_ref:
+	kfree(ref);
+	if (ret)
+		return ret;
+	return copy_to_user(argp, &ld, sizeof(ld)) ? -EFAULT : 0;
+}
+
+/* Drops the apps @file loaded or attached to, shutting down the ones nobody holds */
+static void qsee_bridge_put_apps(struct file *file)
+{
+	struct qsee_app_ref *ref, *tmp;
+	u64 args[1], res[3];
+	int ret;
+
+	mutex_lock(&qsee_bridge_send_lock);
+	list_for_each_entry_safe(ref, tmp, &qsee_app_refs, node) {
+		struct qsee_loaded_app *app = ref->app;
+
+		if (ref->file != file)
+			continue;
+		list_del(&ref->node);
+		kfree(ref);
+		if (--app->refs)
+			continue;
+
+		args[0] = app->app_id;
+		ret = qsee_bridge_app_mgr_call(QSEE_CMD_APP_SHUTDOWN,
+					       QCOM_SCM_ARGS(1, QCOM_SCM_VAL), args, 1, res);
+		if (ret)
+			pr_warn("qseecom_bridge: shutting down %s failed: %d, res %#llx\n",
+				app->name, ret, res[0]);
+		list_del(&app->node);
+		kfree(app);
+	}
+	mutex_unlock(&qsee_bridge_send_lock);
+}
+
 static long qsee_bridge_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	/* SCM may still be probing when the device is registered */
@@ -509,6 +698,8 @@ static long qsee_bridge_ioctl(struct file *file, unsigned int cmd, unsigned long
 		return qsee_bridge_listener_recv(file, (void __user *)arg);
 	case QSEE_BRIDGE_IOC_LISTENER_RESP:
 		return qsee_bridge_listener_resp(file, (void __user *)arg);
+	case QSEE_BRIDGE_IOC_LOAD:
+		return qsee_bridge_load(file, (void __user *)arg);
 	default:
 		return -ENOTTY;
 	}
@@ -526,6 +717,7 @@ static int qsee_bridge_release(struct inode *inode, struct file *file)
 	struct qsee_listener *l = file->private_data;
 	u64 args[1], res[3];
 
+	qsee_bridge_put_apps(file);
 	if (!l)
 		return 0;
 
@@ -563,7 +755,11 @@ static int __init qsee_bridge_init(void)
 
 	if (ret)
 		return ret;
-	return dma_coerce_mask_and_coherent(qsee_bridge_dev.this_device, DMA_BIT_MASK(64));
+	ret = dma_coerce_mask_and_coherent(qsee_bridge_dev.this_device, DMA_BIT_MASK(64));
+	if (ret)
+		return ret;
+	/* App images are loaded from coherent (CMA) buffers, which QSEE wants below 4G */
+	return dma_set_coherent_mask(qsee_bridge_dev.this_device, DMA_BIT_MASK(32));
 }
 module_init(qsee_bridge_init);
 
