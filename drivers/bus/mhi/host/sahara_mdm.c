@@ -265,6 +265,14 @@ static const char * const sdx55m_image_table[] = {
 	[42] = "sdx55m/sec.elf",
 };
 
+/*
+ * The stock image loader asks for sdx55m/xbl_config.elf, but some modem
+ * partitions (realme RMX3371 among them) only carry the 8.3-safe
+ * sdx55m/xbl_cfg.elf. Try that before giving up on ID 38.
+ */
+#define SDX55M_XBL_CONFIG_ID	38
+static const char sdx55m_xbl_config_alt[] = "sdx55m/xbl_cfg.elf";
+
 static int sahara_load_partition(struct sahara_context *context, const char *name)
 {
 	struct device *dev = &context->mhi_dev->dev;
@@ -337,6 +345,11 @@ static int sahara_find_image(struct sahara_context *context, u32 image_id)
 		ret = request_firmware_direct(&context->firmware,
 					      context->image_table[image_id],
 					      &context->mhi_dev->dev);
+		if (ret == -ENOENT && context->image_table == sdx55m_image_table &&
+		    image_id == SDX55M_XBL_CONFIG_ID)
+			ret = request_firmware_direct(&context->firmware,
+						      sdx55m_xbl_config_alt,
+						      &context->mhi_dev->dev);
 		if (!ret) {
 			context->img_data = context->firmware->data;
 			context->img_size = context->firmware->size;

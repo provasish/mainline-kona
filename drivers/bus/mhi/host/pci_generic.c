@@ -605,6 +605,17 @@ static const struct mhi_controller_config modem_oneplus_sdx55_config = {
 	.event_cfg = mhi_oneplus_sdx55_events,
 };
 
+/*
+ * SM8250 boards that carry this flashless SDX55 with the reference subsystem
+ * ID: OnePlus 8T (kebab) and realme GT Neo 3T (spartan, RMX3371). Both use
+ * the same stock QC/OPLUS modem image layout and sahara_mdm table.
+ */
+static bool mhi_pci_is_oneplus_sdx55_board(void)
+{
+	return of_machine_is_compatible("oneplus,kebab") ||
+	       of_machine_is_compatible("realme,spartan");
+}
+
 static const struct mhi_pci_dev_info mhi_oneplus_sdx55_info = {
 	.name = "oneplus-sdx55",
 	.fw = "sdx55m/sbl1.mbn",
@@ -1482,7 +1493,7 @@ static void mhi_pci_status_cb(struct mhi_controller *mhi_cntrl,
 		mhi_pdev->sbl_stall_count = 0;
 		mhi_pdev->sbl_reset_retries = 0;
 		/* downstream mhi,sfr-support: have the X55 report its crash reason */
-		if (of_machine_is_compatible("oneplus,kebab")) {
+		if (mhi_pci_is_oneplus_sdx55_board()) {
 			int ret = mhi_setup_sfr(mhi_cntrl, 256);
 
 			if (ret)
@@ -1829,7 +1840,7 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	unsigned int dma_data_width;
 	int err;
 
-	if (info == &mhi_foxconn_sdx55_info && of_machine_is_compatible("oneplus,kebab"))
+	if (info == &mhi_foxconn_sdx55_info && mhi_pci_is_oneplus_sdx55_board())
 		info = &mhi_oneplus_sdx55_info;
 
 	dev_info(&pdev->dev, "MHI PCI device found: %s\n", info->name);
