@@ -346,6 +346,49 @@
 	qcom,micbias1-microvolt = <2700000>;
 	qcom,micbias2-microvolt = <2700000>;
 	qcom,micbias3-microvolt = <2700000>;
+
+	/*
+	 * There is no 3.5 mm jack: analog headsets plug into the USB-C port
+	 * and reach the codec through the FSA4480 (stock sets
+	 * qcom,msm-mbhc-usbc-audio-supported). The codec gets Type-C audio
+	 * accessory mode events from the port to start plug detection.
+	 */
+	mode-switch;
+
+	port {
+		wcd938x_typec_in: endpoint {
+			remote-endpoint = <&pm8150b_typec_audio_out>;
+		};
+	};
+};
+
+&pm8150b_typec {
+	connector {
+		accessory-mode-audio;
+
+		ports {
+			port@2 {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				/delete-node/ endpoint;
+
+				pm8150b_typec_sbu_ep: endpoint@0 {
+					reg = <0>;
+					remote-endpoint = <&fsa4480_sbu_mux>;
+				};
+
+				pm8150b_typec_audio_out: endpoint@1 {
+					reg = <1>;
+					remote-endpoint = <&wcd938x_typec_in>;
+				};
+			};
+		};
+	};
+};
+
+&fsa4480_sbu_mux {
+	remote-endpoint = <&pm8150b_typec_sbu_ep>;
 };
 
 &i2c16 {

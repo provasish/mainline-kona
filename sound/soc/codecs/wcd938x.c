@@ -20,6 +20,8 @@
 #include <sound/soc-dapm.h>
 #include <linux/mux/consumer.h>
 #include <linux/regulator/consumer.h>
+#include <linux/usb/typec_altmode.h>
+#include <linux/usb/typec_mux.h>
 
 #include "wcd-clsh-v2.h"
 #include "wcd-common.h"
@@ -178,6 +180,17 @@ struct wcd938x_priv {
 	bool comp2_enable;
 	bool ldoh;
 	bool mux_setup_done;
+	/*
+	 * USB-C analog audio: the headset lines reach the codec through a
+	 * Type-C audio switch (e.g. FSA4480) and there is no mechanical jack,
+	 * so plug detection is driven by Type-C audio accessory mode events.
+	 */
+	bool typec_analog_mux;
+#if IS_ENABLED(CONFIG_TYPEC)
+	struct mutex typec_lock;
+	unsigned long typec_mode;
+	bool mbhc_started;
+#endif
 };
 
 static const char * const wcd938x_supplies[] = {
@@ -3154,13 +3167,37 @@ static int wcd938x_codec_set_jack(struct snd_soc_component *comp,
 				  struct snd_soc_jack *jack, void *data)
 {
 	struct wcd938x_priv *wcd = dev_get_drvdata(comp->dev);
+	int ret;
 
-	if (jack)
-		return wcd_mbhc_start(wcd->wcd_mbhc, &wcd->mbhc_cfg, jack);
-	else
+	if (!wcd->typec_analog_mux) {
+		if (jack)
+			return wcd_mbhc_start(wcd->wcd_mbhc, &wcd->mbhc_cfg, jack);
+
 		wcd_mbhc_stop(wcd->wcd_mbhc);
+		return 0;
+	}
 
-	return 0;
+#if IS_ENABLED(CONFIG_TYPEC)
+	mutex_lock(&wcd->typec_lock);
+	if (jack) {
+		ret = wcd_mbhc_start(wcd->wcd_mbhc, &wcd->mbhc_cfg, jack);
+		if (!ret) {
+			wcd->mbhc_started = true;
+			/* A headset may already be attached when the card binds */
+			if (wcd->typec_mode == TYPEC_MODE_AUDIO)
+				wcd_mbhc_typec_report_plug(wcd->wcd_mbhc);
+		}
+	} else {
+		wcd->mbhc_started = false;
+		wcd_mbhc_stop(wcd->wcd_mbhc);
+		ret = 0;
+	}
+	mutex_unlock(&wcd->typec_lock);
+#else
+	ret = 0;
+#endif
+
+	return ret;
 }
 
 static const struct snd_soc_component_driver soc_codec_dev_wcd938x = {
@@ -3235,6 +3272,19 @@ static int wcd938x_populate_dt_data(struct wcd938x_priv *wcd938x, struct device 
 	}
 
 	cfg->swap_gnd_mic = wcd938x_swap_gnd_mic;
+
+#if IS_ENABLED(CONFIG_TYPEC)
+	if (of_property_read_bool(dev->of_node, "mode-switch")) {
+		wcd938x->typec_analog_mux = true;
+		cfg->typec_analog_mux = true;
+		/*
+		 * With no US/Euro switch of its own, MIC/GND are sorted out by
+		 * the Type-C audio switch's own jack detection.
+		 */
+		if (!wcd938x->us_euro_mux && !wcd938x->us_euro_gpio)
+			cfg->swap_gnd_mic = NULL;
+	}
+#endif
 
 	ret = devm_regulator_bulk_get_enable(dev, ARRAY_SIZE(wcd938x_supplies),
 					     wcd938x_supplies);
@@ -3480,6 +3530,61 @@ static int wcd938x_add_slave_components(struct wcd938x_priv *wcd938x,
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_TYPEC)
+static int wcd938x_typec_mux_set(struct typec_mux_dev *mux,
+				 struct typec_mux_state *state)
+{
+	struct wcd938x_priv *wcd938x = typec_mux_get_drvdata(mux);
+	unsigned long previous_mode;
+
+	mutex_lock(&wcd938x->typec_lock);
+	previous_mode = wcd938x->typec_mode;
+	wcd938x->typec_mode = state->mode;
+
+	if (wcd938x->mbhc_started && previous_mode != state->mode) {
+		if (state->mode == TYPEC_MODE_AUDIO)
+			wcd_mbhc_typec_report_plug(wcd938x->wcd_mbhc);
+		else if (previous_mode == TYPEC_MODE_AUDIO)
+			wcd_mbhc_typec_report_unplug(wcd938x->wcd_mbhc);
+	}
+	mutex_unlock(&wcd938x->typec_lock);
+
+	return 0;
+}
+
+static void wcd938x_typec_mux_unregister(void *data)
+{
+	typec_mux_unregister(data);
+}
+#endif
+
+static int wcd938x_add_typec(struct wcd938x_priv *wcd938x, struct device *dev)
+{
+#if IS_ENABLED(CONFIG_TYPEC)
+	struct typec_mux_desc mux_desc = {
+		.drvdata = wcd938x,
+		.fwnode = dev_fwnode(dev),
+		.set = wcd938x_typec_mux_set,
+	};
+	struct typec_mux_dev *typec_mux;
+
+	mutex_init(&wcd938x->typec_lock);
+
+	if (!wcd938x->typec_analog_mux)
+		return 0;
+
+	typec_mux = typec_mux_register(dev, &mux_desc);
+	if (IS_ERR(typec_mux))
+		return dev_err_probe(dev, PTR_ERR(typec_mux),
+				     "failed to register typec mux\n");
+
+	return devm_add_action_or_reset(dev, wcd938x_typec_mux_unregister,
+					typec_mux);
+#else
+	return 0;
+#endif
+}
+
 static int wcd938x_probe(struct platform_device *pdev)
 {
 	struct component_match *match = NULL;
@@ -3498,6 +3603,10 @@ static int wcd938x_probe(struct platform_device *pdev)
 	wcd938x->common.max_bias = 4;
 
 	ret = wcd938x_populate_dt_data(wcd938x, dev);
+	if (ret)
+		return ret;
+
+	ret = wcd938x_add_typec(wcd938x, dev);
 	if (ret)
 		return ret;
 
