@@ -10,7 +10,8 @@
  * NFC (SN100T on I2C1, same nq-nci wiring as the 8T) is fitted only on the
  * EU unit (21733); on the others the node probes but the chip never answers.
  *
- * Not yet supported (left disabled): PM8008 + cameras.
+ * Cameras (PM8008 + Titan 480 for kona-camera-kernel): see
+ * sm8250-realme-spartan-camera.dtsi.
  */
 
 /dts-v1/;
@@ -659,3 +660,5 @@
 &crypto {
 	status = "disabled";
 };
+
+#include "sm8250-realme-spartan-camera.dtsi"
