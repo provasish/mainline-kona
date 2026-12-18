@@ -49,7 +49,37 @@ struct ams662zs01 {
 	bool hbm_fp;
 	bool hbm_hw;
 	u16 saved_brightness;
+	int seed_mode;
 	struct kobject *oplus_kobj;
+};
+
+/*
+ * SEED colour modes (stock qcom,mdss-dsi-seed-{0,1,2}-command). The panel
+ * keeps its reset colour (CRC off, native gamut) until a mode is chosen.
+ */
+#define AMS662ZS01_SEED_UNSET	(-2)
+#define AMS662ZS01_SEED_OFF	(-1)
+#define AMS662ZS01_SEED_CRC_LEN	21
+
+struct ams662zs01_seed {
+	u8 reg_8f;
+	u8 reg_68_last;
+	u8 crc[AMS662ZS01_SEED_CRC_LEN];
+};
+
+static const struct ams662zs01_seed ams662zs01_seeds[] = {
+	/* 0: wide gamut */
+	{ 0x05, 0x90, { 0xe5, 0x02, 0x00, 0x1e, 0xf2, 0x04, 0x0b, 0x06, 0xe5,
+			0x28, 0xf3, 0xf7, 0xf8, 0x08, 0xff, 0xea, 0xf4, 0x02,
+			0xff, 0xff, 0xff } },
+	/* 1: sRGB */
+	{ 0x25, 0x00, { 0xd3, 0x01, 0x00, 0x19, 0xfd, 0x00, 0x0b, 0x04, 0xe2,
+			0x21, 0xe5, 0xe4, 0xde, 0x06, 0xec, 0xfa, 0xfd, 0x01,
+			0xff, 0xff, 0xff } },
+	/* 2: native gamut, identity matrix */
+	{ 0x05, 0x00, { 0xff, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0xff,
+			0x00, 0xff, 0xff, 0xff, 0x00, 0xff, 0xff, 0xff, 0x00,
+			0xff, 0xff, 0xff } },
 };
 
 static struct ams662zs01 *g_ams662zs01_ctx;
@@ -241,6 +271,60 @@ static int ams662zs01_apply_hbm_locked(struct ams662zs01 *ctx, bool enable)
 	return 0;
 }
 
+static int ams662zs01_apply_seed_locked(struct ams662zs01 *ctx)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+	const struct ams662zs01_seed *seed;
+	u8 reg_68[] = { 0x68, 0xe2, 0x1a, 0x1a, 0x1a, 0x82, 0x04, 0xf0, 0x80,
+			0x00, 0x00, 0x00, 0x00, 0xff, 0x00 };
+	u8 crc[1 + AMS662ZS01_SEED_CRC_LEN];
+
+	if (!ctx->prepared || ctx->seed_mode == AMS662ZS01_SEED_UNSET)
+		return 0;
+
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	if (ctx->seed_mode == AMS662ZS01_SEED_OFF) {
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x5d, 0x00);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x62, 0x01);
+		goto out;
+	}
+
+	seed = &ams662zs01_seeds[ctx->seed_mode];
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x03, 0x8f);
+	if (seed->reg_8f == 0x25)
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x8f, 0x25);
+	else
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x8f, 0x05);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x28, 0xf2);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf2, 0xce);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0x18, 0x68);
+	reg_68[ARRAY_SIZE(reg_68) - 1] = seed->reg_68_last;
+	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, reg_68, sizeof(reg_68));
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x28, 0xf2);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf2, 0xc6);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+
+	/* SEED CRC */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x72, 0x2c, 0x21, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf8, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x5d, 0x06);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x62, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01, 0x62);
+	crc[0] = 0x62;
+	memcpy(&crc[1], seed->crc, AMS662ZS01_SEED_CRC_LEN);
+	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, crc, sizeof(crc));
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x72, 0x2c, 0x01, 0x00);
+	mipi_dsi_msleep(&dsi_ctx, 24);
+out:
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	return dsi_ctx.accum_err;
+}
+
 static void ams662zs01_bl_restore_work(struct work_struct *work)
 {
 	struct ams662zs01 *ctx = container_of(to_delayed_work(work),
@@ -250,6 +334,7 @@ static void ams662zs01_bl_restore_work(struct work_struct *work)
 	mutex_lock(&ctx->lock);
 	if (ctx->prepared) {
 		ctx->bl_ready = true;
+		ams662zs01_apply_seed_locked(ctx);
 		if (ctx->hbm_user || ctx->hbm_fp)
 			ams662zs01_apply_hbm_locked(ctx, true);
 		else if (ctx->saved_brightness > 0)
@@ -492,13 +577,54 @@ static ssize_t notify_fppress_store(struct kobject *kobj,
 	return count;
 }
 
+/*
+ * /sys/kernel/oplus_display/seed: panel colour mode, 0 (wide gamut),
+ * 1 (sRGB), 2 (native) or -1 (colour correction off). Reapplied on every
+ * panel power on. Reads -2 until a mode has been set.
+ */
+static ssize_t seed_show(struct kobject *kobj, struct kobj_attribute *attr,
+			 char *buf)
+{
+	struct ams662zs01 *ctx = g_ams662zs01_ctx;
+
+	return sysfs_emit(buf, "%d\n",
+			  ctx ? ctx->seed_mode : AMS662ZS01_SEED_UNSET);
+}
+
+static ssize_t seed_store(struct kobject *kobj, struct kobj_attribute *attr,
+			  const char *buf, size_t count)
+{
+	struct ams662zs01 *ctx = g_ams662zs01_ctx;
+	int val, ret;
+
+	if (!ctx)
+		return -ENODEV;
+	ret = kstrtoint(buf, 0, &val);
+	if (ret)
+		return ret;
+	if (val < AMS662ZS01_SEED_OFF ||
+	    val >= (int)ARRAY_SIZE(ams662zs01_seeds))
+		return -EINVAL;
+
+	mutex_lock(&ctx->lock);
+	ctx->seed_mode = val;
+	ret = 0;
+	if (ctx->bl_ready)
+		ret = ams662zs01_apply_seed_locked(ctx);
+	mutex_unlock(&ctx->lock);
+
+	return ret ? ret : count;
+}
+
 static struct kobj_attribute ams662zs01_hbm_attr = __ATTR_RW(hbm);
+static struct kobj_attribute ams662zs01_seed_attr = __ATTR_RW(seed);
 static struct kobj_attribute ams662zs01_fppress_attr =
 	__ATTR_RW(notify_fppress);
 
 static struct attribute *ams662zs01_oplus_attrs[] = {
 	&ams662zs01_hbm_attr.attr,
 	&ams662zs01_fppress_attr.attr,
+	&ams662zs01_seed_attr.attr,
 	NULL,
 };
 
@@ -591,6 +717,7 @@ static int ams662zs01_probe(struct mipi_dsi_device *dsi)
 		return ret;
 	INIT_DELAYED_WORK(&ctx->bl_restore_work, ams662zs01_bl_restore_work);
 	ctx->saved_brightness = AMS662ZS01_DEFAULT_BRIGHTNESS;
+	ctx->seed_mode = AMS662ZS01_SEED_UNSET;
 	mipi_dsi_set_drvdata(dsi, ctx);
 
 	dsi->lanes = 4;
