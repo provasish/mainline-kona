@@ -405,12 +405,16 @@
 };
 
 /*
- * The rear flash is two LEDs on PM8150L channels 1 and 2 (stock drives
- * flash0 + flash1 together for every rear camera); the 8T uses one. Gang
- * both, keeping the 8T's total currents so each LED runs at half of them.
+ * Spartan has two flash LEDs (PM8150L flash channels 1 and 2), used together
+ * as on stock: led-sources are flash0+flash1, torch0+torch1.
+ * leds-qcom-flash takes totals and divides them per channel. Stock per-LED
+ * currents are flash 1100/1000 mA and torch 300/300 mA; the flash total is
+ * capped at the PMIC's 2 A, so each LED gets 1 A flash and 300 mA torch.
  */
 &pm8150l_flash_led0 {
 	led-sources = <1>, <2>;
+	led-max-microamp = <600000>;
+	flash-max-microamp = <2000000>;
 };
 
 /* Volume down is PM8150 GPIO1 on spartan (8T: GPIO7) */
