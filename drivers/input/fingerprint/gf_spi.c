@@ -988,10 +988,19 @@ static int __init gf_init(void)
 #ifdef GF_NETLINK_ENABLE
 	netlink_init();
 #endif
-	tp_proc_dir = proc_mkdir("touchpanel", NULL);
-	if (tp_proc_dir)
-		tp_fp_enable_entry = proc_create("fp_enable", 0666, tp_proc_dir,
-						 &tp_fp_enable_proc_ops);
+	/*
+	 * The touchscreen driver may have created /proc/touchpanel first; add
+	 * fp_enable to it and only create the directory if it is absent.
+	 */
+	tp_fp_enable_entry = proc_create("touchpanel/fp_enable", 0666, NULL,
+					 &tp_fp_enable_proc_ops);
+	if (!tp_fp_enable_entry) {
+		tp_proc_dir = proc_mkdir("touchpanel", NULL);
+		if (tp_proc_dir)
+			tp_fp_enable_entry = proc_create("fp_enable", 0666,
+							 tp_proc_dir,
+							 &tp_fp_enable_proc_ops);
+	}
 	fp_kernel_event_entry = proc_create("fp_kernel_event", 0444, NULL,
 					    &fp_kernel_event_proc_ops);
 	pr_info("status = 0x%x\n", status);

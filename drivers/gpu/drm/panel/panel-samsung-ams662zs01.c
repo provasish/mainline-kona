@@ -17,6 +17,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/sysfs.h>
 #include <linux/workqueue.h>
+#include <linux/ft3658u_notify.h>
 #include <linux/goodix_fp_notify.h>
 
 #include <video/mipi_display.h>
@@ -320,6 +321,7 @@ static int ams662zs01_enable(struct drm_panel *panel)
 	 */
 	schedule_delayed_work(&ctx->bl_restore_work, msecs_to_jiffies(25));
 	gf_notify_screen_state(true);
+	ft3658u_notify_screen_state(true);
 
 	return 0;
 }
@@ -340,6 +342,7 @@ static int ams662zs01_unprepare(struct drm_panel *panel)
 	mutex_unlock(&ctx->lock);
 
 	gf_notify_screen_state(false);
+	ft3658u_notify_screen_state(false);
 
 	ret = ams662zs01_off(ctx);
 	if (ret < 0)
